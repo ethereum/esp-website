@@ -1,91 +1,77 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { z } from 'zod';
 import { AGRMailingSchema } from '../../components/AGRMailingForm';
 
 const LISTMONK_API_URL = 'https://listmonk.ethereum.org';
 const LISTMONK_LIST_ID = 5;
 
-const apiUsername = process.env.LISTMONK_API_USERNAME;
-const accessToken = process.env.LISTMONK_API_ACCESS_TOKEN;
+// For existing contacts, let Listmonk send the opt-in without reading or editing
+// subscriber records. The public API uses a list UUID, never a subscriber UUID.
+async function requestOptIn(email: string, authorization: string) {
+  const response = await fetch(`${LISTMONK_API_URL}/api/lists/${LISTMONK_LIST_ID}`, {
+    headers: { Authorization: authorization },
+    cache: 'no-store',
+    signal: AbortSignal.timeout(8000)
+  });
+  if (!response.ok) return false;
+  const { data: list } = await response.json();
+  if (
+    list?.id !== LISTMONK_LIST_ID ||
+    !list.uuid ||
+    list.type !== 'public' ||
+    list.optin !== 'double' ||
+    (list.status && list.status !== 'active')
+  ) {
+    return false;
+  }
+
+  const subscription = await fetch(`${LISTMONK_API_URL}/api/public/subscription`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, list_uuids: [list.uuid] }),
+    signal: AbortSignal.timeout(8000)
+  });
+  // An existing member may have no pending opt-in.
+  return subscription.ok && typeof (await subscription.json()).data?.has_optin === 'boolean';
+}
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
     return res.status(405).json({ message: 'Method Not Allowed' });
   }
 
-  try {
-    const { email, name, university } = AGRMailingSchema.parse(req.body);
+  const result = AGRMailingSchema.safeParse(req.body);
+  if (!result.success) {
+    return res.status(400).json({ message: 'Invalid input' });
+  }
 
-    // 1. Create or update the subscriber
+  const { LISTMONK_API_USERNAME, LISTMONK_API_ACCESS_TOKEN } = process.env;
+  if (!LISTMONK_API_USERNAME || !LISTMONK_API_ACCESS_TOKEN) {
+    return res.status(503).json({ message: 'Mailing list unavailable' });
+  }
+
+  const { email, name, university } = result.data;
+  const authorization = `token ${LISTMONK_API_USERNAME}:${LISTMONK_API_ACCESS_TOKEN}`;
+  try {
+    // Creation already includes the AGR list and preserves the optional form fields.
     const response = await fetch(`${LISTMONK_API_URL}/api/subscribers`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `token ${apiUsername}:${accessToken}`
-      },
+      headers: { 'Content-Type': 'application/json', Authorization: authorization },
       body: JSON.stringify({
         email,
         name,
         status: 'enabled',
         lists: [LISTMONK_LIST_ID],
-        attribs: {
-          university
-        }
-      })
+        preconfirm_subscriptions: false,
+        attribs: { university }
+      }),
+      signal: AbortSignal.timeout(8000)
     });
 
-    const data = await response.json();
-
-    if (!response.ok && data?.message?.toLowerCase().includes('already exists')) {
-      // If already exists, continue to fetch the subscriber ID
-    } else if (!response.ok) {
-      console.error(data.message);
-      return res.status(500).json({ message: 'Error adding contact' });
+    if (response.ok || (response.status === 409 && (await requestOptIn(email, authorization)))) {
+      return res.status(200).json({ message: 'Subscription request received' });
     }
-
-    // 2. Get the subscriber's ID by email
-    const getRes = await fetch(
-      `${LISTMONK_API_URL}/api/subscribers?query=email='${encodeURIComponent(email)}'`,
-      {
-        headers: {
-          Authorization: `token ${apiUsername}:${accessToken}`
-        }
-      }
-    );
-    const getData = await getRes.json();
-    const subscriber = getData.data?.results?.[0];
-    if (!subscriber || !subscriber.id) {
-      console.error(getData.message);
-      return res.status(500).json({ message: 'Could not find subscriber after creation.' });
-    }
-
-    // 3. Add the subscriber to the list
-    const putRes = await fetch(`${LISTMONK_API_URL}/api/subscribers/lists`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `token ${apiUsername}:${accessToken}`
-      },
-      body: JSON.stringify({
-        ids: [subscriber.id],
-        action: 'add',
-        target_list_ids: [LISTMONK_LIST_ID],
-        status: 'confirmed'
-      })
-    });
-    const putData = await putRes.json();
-
-    if (!putRes.ok || putData.data !== true) {
-      console.error(putData.message);
-      return res.status(500).json({ message: 'Failed to add subscriber to the list.' });
-    }
-
-    res.status(200).json({ message: 'Contact added successfully' });
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      return res.status(400).json({ message: 'Invalid input', errors: error.errors });
-    }
-    console.error('Error adding contact:', error);
-    res.status(500).json({ message: 'Error adding contact' });
+  } catch {
+    // Do not forward upstream error bodies or subscriber data to clients or logs.
   }
+  return res.status(502).json({ message: 'Error adding contact' });
 }

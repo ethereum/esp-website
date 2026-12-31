@@ -61,7 +61,7 @@ export const generateCSATToken = (applicationId: string): string => {
     throw new Error('CSAT_JWT_SECRET environment variable is not set');
   }
 
-  return jwt.sign({ applicationId }, CSAT_JWT_SECRET, { expiresIn: '7d' });
+  return jwt.sign({ applicationId }, CSAT_JWT_SECRET, { algorithm: 'HS256', expiresIn: '7d' });
 };
 
 /**
@@ -75,10 +75,12 @@ export const verifyCSATToken = (token: string): { applicationId: string } | null
   }
 
   try {
-    const decoded = jwt.verify(token, CSAT_JWT_SECRET) as { applicationId: string };
-    return decoded;
+    const decoded = jwt.verify(token, CSAT_JWT_SECRET, { algorithms: ['HS256'], maxAge: '7d' });
+    if (typeof decoded === 'string' || typeof decoded.applicationId !== 'string') return null;
+    return { applicationId: decoded.applicationId };
   } catch (error) {
-    console.error('JWT verification failed:', error);
+    // Invalid and expired tokens are expected client errors.
+    if (!(error instanceof jwt.JsonWebTokenError)) throw error;
     return null;
   }
 };

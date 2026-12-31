@@ -1,13 +1,12 @@
 import { z } from 'zod';
-import { stringFieldSchema } from './utils';
 import { MAX_TEXT_AREA_LENGTH } from '../../../constants';
 
 export const CSATSchema = z.object({
   // Salesforce Application ID reference
-  applicationId: stringFieldSchema('Application ID', { min: 1 }),
+  applicationId: z.string().trim().min(1).max(64),
 
   // CSAT Token for security
-  csatToken: stringFieldSchema('CSAT Token', { min: 1 }),
+  csatToken: z.string().trim().min(1).max(1024),
 
   // CSAT Rating (1-5)
   csatRating: z.coerce
@@ -20,7 +19,7 @@ export const CSATSchema = z.object({
     .max(5, 'Rating must be between 1 and 5'),
 
   // CSAT Comments (optional)
-  csatComments: stringFieldSchema('Comments', { max: MAX_TEXT_AREA_LENGTH }).optional()
+  csatComments: z.string().trim().max(MAX_TEXT_AREA_LENGTH).optional()
 });
 
 export type CSATData = z.infer<typeof CSATSchema>;
