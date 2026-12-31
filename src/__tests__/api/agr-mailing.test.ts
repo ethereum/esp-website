@@ -16,18 +16,20 @@ describe('AGR subscriptions', () => {
   const request = vi.fn<typeof fetch>();
   beforeEach(() => {
     request.mockReset();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.stubGlobal('fetch', request);
     vi.stubEnv('LISTMONK_API_USERNAME', 'test');
     vi.stubEnv('LISTMONK_API_ACCESS_TOKEN', 'local');
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   });
 
   it('creates a contact with list membership and never looks up the subscriber', async () => {
-    request.mockResolvedValueOnce(Response.json({ data: { uuid: 'private' } }));
+    request.mockResolvedValueOnce(Response.json({ data: { uuid: 'private', lists: [list] } }));
     const result = await submit();
     expect(result).toEqual({ status: 200, body: { message: 'Subscription request received' } });
     expect(request).toHaveBeenCalledTimes(1);
@@ -44,11 +46,11 @@ describe('AGR subscriptions', () => {
     });
   });
 
-  it('requests double opt-in on conflict without using subscriber search or list edits', async () => {
+  it.each([true, false])('handles an existing contact with has_optin=%s', async has_optin => {
     request
       .mockResolvedValueOnce(new Response(null, { status: 409 }))
       .mockResolvedValueOnce(Response.json({ data: list }))
-      .mockResolvedValueOnce(Response.json({ data: { has_optin: true } }));
+      .mockResolvedValueOnce(Response.json({ data: { has_optin } }));
     expect(await submit()).toEqual({
       status: 200,
       body: { message: 'Subscription request received' }
@@ -63,6 +65,40 @@ describe('AGR subscriptions', () => {
     expect(JSON.parse(String(options?.body))).toEqual({
       email: contact.email,
       list_uuids: ['agr']
+    });
+  });
+
+  it('does not report success when Listmonk omits the requested membership', async () => {
+    request.mockResolvedValueOnce(Response.json({ data: { lists: [] } }));
+    expect((await submit()).status).toBe(502);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(console.warn).toHaveBeenCalledWith('AGR mailing request failed', {
+      reason: 'missing_membership',
+      status: 200
+    });
+  });
+
+  it('reports a disabled public API without leaking the address or error body', async () => {
+    request
+      .mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ data: list }))
+      .mockResolvedValueOnce(new Response(contact.email, { status: 403 }));
+    expect((await submit()).status).toBe(502);
+    expect(console.warn).toHaveBeenCalledWith('AGR mailing request failed', {
+      reason: 'public_subscription',
+      status: 403
+    });
+  });
+
+  it('bounds repeated timeout warnings and does not retry creation', async () => {
+    request.mockRejectedValue(new DOMException(contact.email, 'TimeoutError'));
+    expect((await submit()).status).toBe(502);
+    expect((await submit()).status).toBe(502);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(console.warn).toHaveBeenCalledWith('AGR mailing request failed', {
+      reason: 'timeout',
+      status: undefined
     });
   });
 

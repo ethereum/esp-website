@@ -62,6 +62,17 @@ describe('CSAT feedback', () => {
     expect(console.error).not.toHaveBeenCalled();
   });
 
+  it('treats JSON decoding failures during verification as invalid tokens', async () => {
+    const { default: jwt } = await import('jsonwebtoken');
+    const verify = vi.spyOn(jwt, 'verify').mockImplementationOnce(() => {
+      throw new SyntaxError('Invalid JSON');
+    });
+    expect(await submit({ ...feedback, csatToken: 'invalid' })).toBe(401);
+    expect(verify).toHaveBeenCalledOnce();
+    expect(update).not.toHaveBeenCalled();
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
   it('rejects malformed input without reporting errors or writing to Salesforce', async () => {
     expect(await submit(null)).toBe(400);
     expect(await submit({ ...feedback, csatToken: 'invalid' })).toBe(401);

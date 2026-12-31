@@ -78,9 +78,8 @@ export const verifyCSATToken = (token: string): { applicationId: string } | null
     const decoded = jwt.verify(token, CSAT_JWT_SECRET, { algorithms: ['HS256'], maxAge: '7d' });
     if (typeof decoded === 'string' || typeof decoded.applicationId !== 'string') return null;
     return { applicationId: decoded.applicationId };
-  } catch (error) {
-    // Invalid and expired tokens are expected client errors.
-    if (!(error instanceof jwt.JsonWebTokenError)) throw error;
+  } catch {
+    // Verification can also throw a plain SyntaxError when decoding malformed JSON.
     return null;
   }
 };
