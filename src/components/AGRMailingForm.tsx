@@ -60,8 +60,8 @@ const AGRMailingForm = (props: BoxProps) => {
     }
 
     toast({
-      title: 'Subscribed!',
-      description: "You've been added to the AGR grants mailing list.",
+      title: 'Subscription request received',
+      description: 'Check your inbox for a confirmation email if you are new to this list.',
       status: 'success',
       duration: 5000,
       isClosable: true
